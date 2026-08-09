@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Enable Finder's “Calculate all sizes” in existing .DS_Store records."""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import struct
+import subprocess
+import sys
+import threading
+import time
+from collections import defaultdict
+from pathlib import Path
+
+try:
+    from ds_store import DSStore
+except ImportError:
+    sys.exit(
+        "Missing dependency. Install it with:\n"
+        "python3 -m pip install --user --break-system-packages ds-store"
+    )
+
+
+RELEVANT_CODES = {b"lsvp", b"lsvP", b"lsvC"}
+
+
+class Spinner:
+    """Small dependency-free terminal activity indicator."""
+
+    def __init__(self):
+        self.enabled = sys.stdout.isatty()
+        self.message = ""
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread = None
+
+    def start(self, message: str):
+        self.message = message
+        if not self.enabled:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def update(self, message: str):
+        with self._lock:
+            self.message = message
+
+    def _run(self):
+        frames = "|/-\\"
+        index = 0
+        while not self._stop.wait(0.1):
+            with self._lock:
+                message = self.message
+            sys.stdout.write(f"\r\033[K{frames[index % len(frames)]} {message}")
+            sys.stdout.flush()
+            index += 1
+
+    def stop(self, final_message: str):
+        if not self.enabled:
+            return
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+        sys.stdout.write(f"\r\033[K{final_message}\n")
+        sys.stdout.flush()
+
+
+def close_scoped_finder_windows(root: Path) -> int:
+    """Close Finder windows at or below root so cached state is flushed first."""
+    script = """
+on run argv
+    set rootPath to item 1 of argv
+    if rootPath does not end with "/" then set rootPath to rootPath & "/"
+    set closedCount to 0
+    tell application "Finder"
+        set windowList to every Finder window
+        repeat with w in windowList
+            try
+                set windowPath to POSIX path of (target of w as alias)
+                if windowPath is rootPath or windowPath starts with rootPath then
+                    close w
+                    set closedCount to closedCount + 1
+                end if
+            end try
+        end repeat
+    end tell
+    return closedCount
+end run
+"""
+    result = subprocess.run(
+        ["osascript", "-e", script, str(root)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "could not close Finder windows")
+    output = result.stdout.strip()
+    return int(output) if output else 0
+
+
+def force_restart_finder():
+    """Discard Finder's in-memory view cache after the on-disk update."""
+    result = subprocess.run(
+        ["killall", "-9", "Finder"],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr.strip() or "could not restart Finder")
+    time.sleep(3)
+
+
+def confirm_finder_coordination(root: Path) -> bool:
+    print("WARNING")
+    print(f"Target: {root}")
+    print("- Open Finder windows at or below the target will be closed.")
+    print("- If changes are made, Finder will be force-restarted, closing all Finder windows.")
+    print("- Do not continue while Finder is copying or moving files.")
+    try:
+        answer = input("Continue? [y/N]: ").strip().casefold()
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled; no changes were made.")
+        return False
+    if answer not in {"y", "yes"}:
+        print("Cancelled; no changes were made.")
+        return False
+    return True
+
+
+def object_length(data: bytes, offset: int, info: int):
+    """Return (object count, first byte after the binary-plist header)."""
+    if info < 0xF:
+        return info, offset + 1
+    cursor = offset + 1
+    marker = data[cursor]
+    if marker >> 4 != 0x1:
+        raise ValueError("invalid extended-length integer")
+    size = 1 << (marker & 0xF)
+    start = cursor + 1
+    return int.from_bytes(data[start : start + size], "big"), start + size
+
+
+def false_boolean_patch(payload: bytes):
+    """Locate calculateAllSizes in a top-level binary-plist dictionary.
+
+    Returns None when already true. Otherwise returns
+    (reference_offset, old_reference, true_reference). Binary plists commonly
+    share Boolean objects, so changing the value reference is safer than
+    changing a shared false-object marker.
+    """
+    if not payload.startswith(b"bplist00") or len(payload) < 40:
+        raise ValueError("record is not a binary plist")
+
+    offset_size, ref_size, object_count, top_object, table_offset = struct.unpack(
+        ">6xBBQQQ", payload[-32:]
+    )
+    if not offset_size or not ref_size or top_object >= object_count:
+        raise ValueError("invalid binary-plist trailer")
+
+    offsets = []
+    for index in range(object_count):
+        start = table_offset + index * offset_size
+        offsets.append(int.from_bytes(payload[start : start + offset_size], "big"))
+
+    top_offset = offsets[top_object]
+    marker = payload[top_offset]
+    if marker >> 4 != 0xD:
+        raise ValueError("top-level plist object is not a dictionary")
+    count, cursor = object_length(payload, top_offset, marker & 0xF)
+
+    key_refs = [
+        int.from_bytes(payload[cursor + i * ref_size : cursor + (i + 1) * ref_size], "big")
+        for i in range(count)
+    ]
+    values_start = cursor + count * ref_size
+    value_refs = [
+        int.from_bytes(
+            payload[values_start + i * ref_size : values_start + (i + 1) * ref_size],
+            "big",
+        )
+        for i in range(count)
+    ]
+    true_refs = [ref for ref, offset in enumerate(offsets) if payload[offset] == 0x09]
+
+    def read_key(ref):
+        offset = offsets[ref]
+        marker = payload[offset]
+        kind = marker >> 4
+        length, start = object_length(payload, offset, marker & 0xF)
+        if kind == 0x5:
+            return payload[start : start + length].decode("ascii")
+        if kind == 0x6:
+            return payload[start : start + length * 2].decode("utf-16be")
+        return None
+
+    for index, (key_ref, value_ref) in enumerate(zip(key_refs, value_refs)):
+        if read_key(key_ref) != "calculateAllSizes":
+            continue
+        value_offset = offsets[value_ref]
+        value_marker = payload[value_offset]
+        if value_marker == 0x09:
+            return None
+        if value_marker != 0x08:
+            raise ValueError("calculateAllSizes is not a Boolean")
+        if not true_refs:
+            raise ValueError("binary plist has no existing true object")
+
+        changed = bytearray(payload)
+        reference_offset = values_start + index * ref_size
+        old_reference = payload[reference_offset : reference_offset + ref_size]
+        true_reference = true_refs[0].to_bytes(ref_size, "big")
+        changed[reference_offset : reference_offset + ref_size] = true_reference
+        before = plistlib.loads(payload)
+        after = plistlib.loads(changed)
+        expected = dict(before)
+        expected["calculateAllSizes"] = True
+        if after != expected:
+            raise ValueError("binary-plist validation failed")
+        return reference_offset, old_reference, true_reference
+
+    raise ValueError("calculateAllSizes field is missing")
+
+
+def read_entry(block):
+    """Read one B-tree entry and retain a blob's physical file position."""
+    name_length = block.read(b">I")[0]
+    filename = block.read(2 * name_length).decode("utf-16be")
+    code, type_code = block.read(b">4s4s")
+    payload = None
+    payload_file_offset = None
+
+    if type_code == b"bool":
+        block.read(1)
+    elif type_code in {b"long", b"shor", b"type"}:
+        block.read(4)
+    elif type_code in {b"comp", b"dutc"}:
+        block.read(8)
+    elif type_code == b"ustr":
+        length = block.read(b">I")[0]
+        block.read(2 * length)
+    elif type_code == b"blob":
+        length = block.read(b">I")[0]
+        payload_file_offset = block._offset + 4 + block.tell()
+        payload = bytes(block.read(length))
+    else:
+        raise ValueError(f"unknown .DS_Store type code {type_code!r}")
+
+    return filename, code, type_code, payload, payload_file_offset
+
+
+def iter_entries(store, node=None):
+    """Traverse records while retaining physical offsets inside the file."""
+    if node is None:
+        node = store._rootnode
+    with store._get_block(node) as block:
+        next_node, count = block.read(b">II")
+        if next_node:
+            for _ in range(count):
+                child = block.read(b">I")[0]
+                yield from iter_entries(store, child)
+                yield read_entry(block)
+            yield from iter_entries(store, next_node)
+        else:
+            for _ in range(count):
+                yield read_entry(block)
+
+
+def plan_store(path: Path, only_filename: str | None = None):
+    offsets = []
+    relevant = 0
+    already_enabled = 0
+    views = set()
+
+    with DSStore.open(str(path), "r") as store:
+        for filename, code, type_code, payload, payload_file_offset in iter_entries(store):
+            if code not in RELEVANT_CODES:
+                continue
+            if only_filename is not None and filename.casefold() != only_filename.casefold():
+                continue
+            if type_code != b"blob" or payload is None:
+                raise ValueError(f"{filename!r}/{code!r} is not a blob")
+
+            relevant += 1
+            views.add(filename)
+            patch = false_boolean_patch(payload)
+            if patch is None:
+                already_enabled += 1
+            else:
+                relative_offset, old_bytes, new_bytes = patch
+                offsets.append(
+                    (payload_file_offset + relative_offset, old_bytes, new_bytes)
+                )
+
+    return offsets, relevant, already_enabled, len(views)
+
+
+def apply_byte_patches(path: Path, patches):
+    """Change only validated calculateAllSizes object references."""
+    original = path.read_bytes()
+    expected = bytearray(original)
+    for offset, old_bytes, new_bytes in patches:
+        end = offset + len(old_bytes)
+        if end > len(expected) or expected[offset:end] != old_bytes:
+            raise ValueError(f"source changed or invalid patch offset {offset}")
+        if len(old_bytes) != len(new_bytes):
+            raise ValueError("non-equal-length object references")
+        expected[offset:end] = new_bytes
+
+    with path.open("r+b", buffering=0) as handle:
+        if handle.read() != original:
+            raise ValueError("file changed while it was being scanned")
+        for offset, _old_bytes, new_bytes in patches:
+            handle.seek(offset)
+            handle.write(new_bytes)
+        os.fsync(handle.fileno())
+
+    actual = path.read_bytes()
+    if actual != bytes(expected):
+        # Restore only our planned bytes; never overwrite unrelated concurrent changes.
+        with path.open("r+b", buffering=0) as handle:
+            for offset, old_bytes, new_bytes in patches:
+                handle.seek(offset)
+                if handle.read(len(new_bytes)) == new_bytes:
+                    handle.seek(offset)
+                    handle.write(old_bytes)
+            os.fsync(handle.fileno())
+        raise ValueError("post-write byte validation failed; changes rolled back")
+
+
+def main() -> int:
+    root = Path.cwd().resolve()
+    counts = defaultdict(int)
+    errors = []
+    changed_targets = []
+    coordinate_finder = os.environ.get("FINDER_SIZES_TEST_MODE") != "1"
+    spinner = Spinner()
+
+    if coordinate_finder:
+        if not confirm_finder_coordination(root):
+            return 0
+        spinner.start("Closing Finder windows in the target scope...")
+        try:
+            counts["finder_windows_closed"] = close_scoped_finder_windows(root)
+            # Let Finder finish writing its old cached state before scanning.
+            spinner.update("Waiting for Finder to flush cached settings...")
+            time.sleep(2)
+        except Exception as exc:
+            spinner.stop("Failed.")
+            print(f"ERROR: Finder coordination failed: {exc!r}", file=sys.stderr)
+            return 1
+    else:
+        spinner.start("Scanning existing .DS_Store files...")
+
+    def process_store(path: Path, only_filename: str | None = None):
+        counts["stores_scanned"] += 1
+        spinner.update(
+            "Scanning .DS_Store files... "
+            f"{counts['stores_scanned']} scanned, "
+            f"{counts['records_updated']} records updated"
+        )
+        try:
+            patches, relevant, already, views = plan_store(path, only_filename)
+            counts["relevant_records"] += relevant
+            counts["views_found"] += views
+            counts["already_enabled_records"] += already
+            if only_filename is not None:
+                counts["current_folder_records"] += relevant
+            if not patches:
+                return
+
+            apply_byte_patches(path, patches)
+
+            remaining, _, _, _ = plan_store(path, only_filename)
+            if remaining:
+                raise ValueError("post-write logical validation failed")
+            counts["records_updated"] += len(patches)
+            counts["stores_changed"] += 1
+            changed_targets.append((path, only_filename))
+        except Exception as exc:
+            errors.append((path, exc))
+
+    # A normal folder's own Finder view is stored under its name in the
+    # parent's .DS_Store. Volume/filesystem roots instead use their own store.
+    if not os.path.ismount(root):
+        parent_store = root.parent / ".DS_Store"
+        if parent_store.is_file():
+            process_store(parent_store, root.name)
+
+    for base, _dirs, files in os.walk(root, followlinks=False):
+        counts["directories_scanned"] += 1
+        if counts["directories_scanned"] % 50 == 0:
+            spinner.update(
+                "Scanning directories... "
+                f"{counts['directories_scanned']} directories, "
+                f"{counts['stores_scanned']} .DS_Store files"
+            )
+        if ".DS_Store" not in files:
+            continue
+
+        path = Path(base) / ".DS_Store"
+        process_store(path)
+
+    if coordinate_finder and changed_targets:
+        try:
+            spinner.update("Restarting Finder to clear its in-memory cache...")
+            force_restart_finder()
+            counts["finder_restarted"] = 1
+            spinner.update("Verifying settings after Finder restart...")
+            for path, only_filename in changed_targets:
+                remaining, _, _, _ = plan_store(path, only_filename)
+                if remaining:
+                    raise ValueError(
+                        f"Finder overwrote {path} after restart; settings did not persist"
+                    )
+        except Exception as exc:
+            errors.append((Path("Finder"), exc))
+
+    spinner.stop("Completed." if not errors else "Completed with errors.")
+
+    print(f"Root: {root}")
+    print(f"Finder windows closed: {counts['finder_windows_closed']}")
+    print(f"Finder restarted: {'yes' if counts['finder_restarted'] else 'no'}")
+    print(f"Directories scanned: {counts['directories_scanned']}")
+    print(f"Existing .DS_Store scanned: {counts['stores_scanned']}")
+    print(f"Current-folder parent records found: {counts['current_folder_records']}")
+    print(f"Existing list-view settings found: {counts['views_found']}")
+    print(f"Relevant records found: {counts['relevant_records']}")
+    print(f"Already enabled records: {counts['already_enabled_records']}")
+    print(f"Records updated: {counts['records_updated']}")
+    print(f".DS_Store files changed: {counts['stores_changed']}")
+    print(f"Errors: {len(errors)}")
+
+    for path, exc in errors:
+        print(f"ERROR: {path}: {exc!r}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
