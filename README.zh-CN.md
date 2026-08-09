@@ -18,6 +18,7 @@ Finder Folder Sizes 提供 `finder-sizes` macOS 命令，用于为当前文件�
 - 仅在实际发生修改时重启 Finder，并在重启后验证设置是否持久化。
 - 提供安全确认、运行加载动画和最终统计报告。
 - 不跟随符号链接递归到其他位置。
+- 附带可选的 Automator Finder 快速操作。
 
 ## 依赖
 
@@ -72,6 +73,32 @@ finder-sizes
 ```
 
 命令会先显示英文安全提示。只有输入 `y` 或 `yes` 才会继续；直接回车或输入其他内容会取消，且不修改任何文件。
+
+## Finder 快速操作（Automator）
+
+仓库附带可选的 **Finder Folder Sizes** 快速操作，适合希望从 Finder 右键菜单执行的用户。
+
+完成上方命令和 Python 依赖的安装后，在仓库根目录执行：
+
+```bash
+chmod +x install-quick-action.sh
+./install-quick-action.sh
+```
+
+在 Finder 中选中文件或文件夹，然后选择「快速操作」或「服务」→ `Finder Folder Sizes`。
+
+- 选中文件夹时，处理该文件夹本身。
+- 选中文件时，处理其父文件夹。
+- 多选时会按目标文件夹去重。
+- 它会先显示 Continue / Cancel 确认窗口；确认后显示与命令相同、从 `Root:` 开始的结果。由于快速操作已经确认过，内部的命令行 WARNING 不会重复显示。
+- 运行时会从 `PATH` 寻找 `finder-sizes`，并自动寻找可导入 `ds_store` 的 Python；不会依赖维护者本机的 Python 路径。
+
+如未立刻在菜单中出现，可退出并重新打开 Finder 一次。仅移除快速操作：
+
+```bash
+rm -rf "$HOME/Library/Services/Finder Folder Sizes.workflow"
+/System/Library/CoreServices/pbs -flush
+```
 
 ## 工作原理
 
