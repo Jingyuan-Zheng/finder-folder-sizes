@@ -1,8 +1,8 @@
-# finder-sizes
+# Finder Folder Sizes
 
 [English README](README.md)
 
-`finder-sizes` 是一个专注的 macOS 命令行工具，用于为当前文件夹及其下方已有的 Finder 列表视图设置启用 **计算所有大小（Calculate all sizes）**。
+Finder Folder Sizes 提供 `finder-sizes` macOS 命令，用于为当前文件夹及其下方已有的 Finder 列表视图设置启用 **计算所有大小（Calculate all sizes）**。
 
 它适合希望在 Finder“大小”列中查看文件夹大小、但不想逐个文件夹打开“显示查看选项”的用户。
 
@@ -33,8 +33,8 @@
 克隆仓库：
 
 ```bash
-git clone https://github.com/Jingyuan-Zheng/finder-sizes.git
-cd finder-sizes
+git clone https://github.com/Jingyuan-Zheng/finder-folder-sizes.git
+cd finder-folder-sizes
 ```
 
 安装 Python 依赖：
