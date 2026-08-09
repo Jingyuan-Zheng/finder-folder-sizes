@@ -18,6 +18,7 @@ It is designed for users who want folder sizes in Finder's Size column without m
 - Restarts Finder only when records were changed, then verifies that the settings persisted.
 - Shows an interactive warning, activity spinner, and final report.
 - Skips symbolic-link traversal.
+- Includes an optional Automator Quick Action for Finder’s contextual menu.
 
 ## Requirements
 
@@ -99,6 +100,32 @@ Already enabled records: 0
 Records updated: 2
 .DS_Store files changed: 1
 Errors: 0
+```
+
+## Finder Quick Action (Automator)
+
+The repository includes an optional **Finder Folder Sizes** Quick Action. It is useful when you prefer Finder’s contextual menu to the terminal.
+
+After installing `finder-sizes` and its Python dependency above, run this from the repository root:
+
+```bash
+chmod +x install-quick-action.sh
+./install-quick-action.sh
+```
+
+In Finder, select one or more items, then choose **Quick Actions** or **Services** → **Finder Folder Sizes**.
+
+- A selected folder is processed as the target folder.
+- A selected file is processed through its parent folder.
+- Multiple selections are deduplicated by target folder.
+- The Quick Action presents a Continue/Cancel confirmation, then displays the same report as the command starting at `Root:`. The command’s internal warning text is hidden because the Quick Action already asks for confirmation.
+- At run time, it locates `finder-sizes` from your `PATH` and finds a Python interpreter that can import `ds_store`; it does not rely on the maintainer’s local Python path.
+
+If the menu item does not appear immediately, quit and reopen Finder once. To remove only the Quick Action:
+
+```bash
+rm -rf "$HOME/Library/Services/Finder Folder Sizes.workflow"
+/System/Library/CoreServices/pbs -flush
 ```
 
 ## How it works

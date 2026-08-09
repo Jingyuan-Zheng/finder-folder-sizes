@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>AMApplicationBuild</key>
+    <string>531</string>
+    <key>AMApplicationVersion</key>
+    <string>2.10</string>
+    <key>AMDocumentVersion</key>
+    <string>2</string>
+    <key>actions</key>
+    <array>
+        <dict>
+            <key>action</key>
+            <dict>
+                <key>AMAccepts</key>
+                <dict>
+                    <key>Container</key>
+                    <string>List</string>
+                    <key>Optional</key>
+                    <true/>
+                    <key>Types</key>
+                    <array><string>com.apple.cocoa.string</string></array>
+                </dict>
+                <key>AMActionVersion</key>
+                <string>2.0.3</string>
+                <key>AMApplication</key>
+                <array><string>Automator</string></array>
+                <key>AMParameterProperties</key>
+                <dict>
+                    <key>COMMAND_STRING</key><dict/>
+                    <key>CheckedForUserDefaultShell</key><dict/>
+                    <key>inputMethod</key><dict/>
+                    <key>shell</key><dict/>
+                    <key>source</key><dict/>
+                </dict>
+                <key>AMProvides</key>
+                <dict>
+                    <key>Container</key><string>List</string>
+                    <key>Types</key><array><string>com.apple.cocoa.string</string></array>
+                </dict>
+                <key>ActionBundlePath</key><string>/System/Library/Automator/Run Shell Script.action</string>
+                <key>ActionName</key><string>Run Shell Script</string>
+                <key>ActionParameters</key>
+                <dict>
+                    <key>COMMAND_STRING</key>
+                    <string>set -u
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
+finder_sizes_bin="$(command -v finder-sizes || true)"
+if [ -z "$finder_sizes_bin" ]; then
+  /usr/bin/osascript -e 'display dialog "The finder-sizes command was not found. Install Finder Folder Sizes first, then run this Quick Action again." with title "Finder Folder Sizes" buttons {"OK"} default button "OK" with icon caution'
+  exit 1
+fi
+
+python_bin=""
+for candidate in "${FINDER_SIZES_PYTHON:-}" "$(command -v python3 2>/dev/null || true)" "$(command -v python3.13 2>/dev/null || true)" "$(command -v python3.12 2>/dev/null || true)" /opt/anaconda3/bin/python3.12 /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12; do
+  if [ -n "$candidate" ] &amp;&amp; [ -x "$candidate" ] &amp;&amp; "$candidate" -c 'import ds_store' &gt;/dev/null 2&gt;&amp;1; then
+    python_bin="$candidate"
+    break
+  fi
+done
+
+if [ -z "$python_bin" ]; then
+  /usr/bin/osascript -e 'display dialog "The ds-store Python dependency was not found. Install it with the same Python used by finder-sizes, then run this Quick Action again." with title "Finder Folder Sizes" buttons {"OK"} default button "OK" with icon caution'
+  exit 1
+fi
+
+if [ "$#" -eq 0 ]; then
+  /usr/bin/osascript -e 'display dialog "Select one or more files or folders in Finder, then run Finder Folder Sizes again." with title "Finder Folder Sizes" buttons {"OK"} default button "OK" with icon caution'
+  exit 0
+fi
+
+if ! /usr/bin/osascript -e 'display dialog "Finder windows inside the target may close, and Finder may restart if settings are changed. Continue?" with title "Finder Folder Sizes" buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel" with icon caution' &gt;/dev/null; then
+  exit 0
+fi
+
+/usr/bin/osascript -e 'display notification "Finder settings are being updated." with title "Finder Folder Sizes"'
+
+seen_targets="|"
+failed=0
+results=""
+for selected_item in "$@"; do
+  if [ -d "$selected_item" ]; then
+    target_folder="$selected_item"
+  else
+    target_folder="$(/usr/bin/dirname "$selected_item")"
+  fi
+
+  case "$seen_targets" in
+    *"|$target_folder|"*) continue ;;
+    *) seen_targets="${seen_targets}${target_folder}|" ;;
+  esac
+
+  if ! cd "$target_folder"; then
+    failed=$((failed + 1))
+    continue
+  fi
+
+  output=$(printf 'y\n' | "$python_bin" "$finder_sizes_bin" 2&gt;&amp;1)
+  exit_code=$?
+  clean_output=${output#*'Continue? [y/N]: '}
+  results="${results}${clean_output}"$'\n\n'
+
+  if [ "$exit_code" -ne 0 ]; then
+    failed=$((failed + 1))
+  fi
+done
+
+/usr/bin/osascript - "$results" "$failed" &lt;&lt;'APPLESCRIPT'
+on run argv
+    set reportText to item 1 of argv
+    set failedCount to item 2 of argv
+    if failedCount is "0" then
+        display dialog reportText with title "Finder Folder Sizes" buttons {"OK"} default button "OK"
+    else
+        display dialog reportText with title "Finder Folder Sizes" buttons {"OK"} default button "OK" with icon caution
+    end if
+end run
+APPLESCRIPT</string>
+                    <key>CheckedForUserDefaultShell</key><true/>
+                    <key>inputMethod</key><integer>1</integer>
+                    <key>shell</key><string>/bin/zsh</string>
+                    <key>source</key><string></string>
+                </dict>
+                <key>BundleIdentifier</key><string>com.apple.RunShellScript</string>
+                <key>CFBundleVersion</key><string>2.0.3</string>
+                <key>CanShowSelectedItemsWhenRun</key><false/>
+                <key>CanShowWhenRun</key><true/>
+                <key>Category</key><array><string>AMCategoryUtilities</string></array>
+                <key>Class Name</key><string>RunShellScriptAction</string>
+                <key>InputUUID</key><string>1B158299-CF5A-4E62-B2DC-49A059CC16BD</string>
+                <key>Keywords</key><array><string>Shell</string><string>Script</string><string>Command</string><string>Run</string><string>Unix</string></array>
+                <key>OutputUUID</key><string>ED1F2FCF-D5C8-4D36-9264-3EE6B03A6593</string>
+                <key>UUID</key><string>BCD3845D-A62E-44E4-BF28-0C8C900A2617</string>
+                <key>UnlocalizedApplications</key><array><string>Automator</string></array>
+                <key>arguments</key>
+                <dict>
+                    <key>0</key><dict><key>default value</key><integer>0</integer><key>name</key><string>inputMethod</string><key>required</key><string>0</string><key>type</key><string>0</string><key>uuid</key><string>0</string></dict>
+                    <key>1</key><dict><key>default value</key><false/><key>name</key><string>CheckedForUserDefaultShell</string><key>required</key><string>0</string><key>type</key><string>0</string><key>uuid</key><string>1</string></dict>
+                    <key>2</key><dict><key>default value</key><string></string><key>name</key><string>source</string><key>required</key><string>0</string><key>type</key><string>0</string><key>uuid</key><string>2</string></dict>
+                    <key>3</key><dict><key>default value</key><string></string><key>name</key><string>COMMAND_STRING</string><key>required</key><string>0</string><key>type</key><string>0</string><key>uuid</key><string>3</string></dict>
+                    <key>4</key><dict><key>default value</key><string>/bin/sh</string><key>name</key><string>shell</string><key>required</key><string>0</string><key>type</key><string>0</string><key>uuid</key><string>4</string></dict>
+                </dict>
+                <key>conversionLabel</key><integer>0</integer>
+                <key>isViewVisible</key><integer>1</integer>
+                <key>location</key><string>495.000000:305.000000</string>
+                <key>nibPath</key><string>/System/Library/Automator/Run Shell Script.action/Contents/Resources/Base.lproj/main.nib</string>
+            </dict>
+            <key>isViewVisible</key><integer>1</integer>
+        </dict>
+    </array>
+    <key>connectors</key><dict/>
+    <key>workflowMetaData</key>
+    <dict>
+        <key>applicationBundleID</key><string>com.apple.finder</string>
+        <key>applicationBundleIDsByPath</key><dict><key>/System/Library/CoreServices/Finder.app</key><string>com.apple.finder</string></dict>
+        <key>applicationPath</key><string>/System/Library/CoreServices/Finder.app</string>
+        <key>applicationPaths</key><array><string>/System/Library/CoreServices/Finder.app</string></array>
+        <key>inputTypeIdentifier</key><string>com.apple.Automator.fileSystemObject</string>
+        <key>outputTypeIdentifier</key><string>com.apple.Automator.nothing</string>
+        <key>presentationMode</key><integer>15</integer>
+        <key>processesInput</key><false/>
+        <key>serviceApplicationBundleID</key><string>com.apple.finder</string>
+        <key>serviceApplicationPath</key><string>/System/Library/CoreServices/Finder.app</string>
+        <key>serviceInputTypeIdentifier</key><string>com.apple.Automator.fileSystemObject</string>
+        <key>serviceOutputTypeIdentifier</key><string>com.apple.Automator.nothing</string>
+        <key>serviceProcessesInput</key><false/>
+        <key>systemImageName</key><string>NSFolder</string>
+        <key>useAutomaticInputType</key><false/>
+        <key>workflowTypeIdentifier</key><string>com.apple.Automator.servicesMenu</string>
+    </dict>
+</dict>
+</plist>
